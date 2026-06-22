@@ -18,6 +18,13 @@ SUPPORTED_EXTENSIONS: Dict[str,str] = {
 }
 
 
+EXCLUDED_DIRS: set[str] = {
+    "target",
+    ".git",
+    ".mvn"
+
+}
+
 def scan_project(project_path: str) -> Dict[str, List[Path]]:
     """
     Recursively scans mulesoft directory and categorizes all relevant files by their type.
@@ -51,6 +58,11 @@ def scan_project(project_path: str) -> Dict[str, List[Path]]:
 
     # --- Recursive directory walk ---
     for file_path in root.rglob("*"):
+
+        if any(part in EXCLUDED_DIRS for part in file_path.parts):
+            logger.debug(f"Skipping excluded path: {file_path}")
+            continue
+
         if not file_path.is_file():
             continue
 
