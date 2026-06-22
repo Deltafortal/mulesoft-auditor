@@ -11,6 +11,7 @@ class Fact(BaseModel):
     file_path: str = Field(..., description = "Path where the fact was detected")
     component_type: str = Field(..., description = "The type of Mulesoft component")
     issue_detected: str = Field(..., description = "A brief description of the potential issue")
+    rule_id: str = Field(..., description = "The unique ID of the parsing rule that generated this fact (e.g BP-003)")
     raw_code_snippet: Optional[str] = Field(None, description = "An optional snippet of the raw code related to the fact")
 
 

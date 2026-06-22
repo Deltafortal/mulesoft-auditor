@@ -5,7 +5,7 @@ from lxml import etree
 from core.models import Fact
 from collections import defaultdict
 
-AGGREGATION_THRESHOLD: int = 5
+AGGREGATION_THRESHOLD: int = 2
 
 # Configure module-level logger
 logger = logging.getLogger(__name__)
@@ -43,29 +43,30 @@ def _aggregate_facts(facts: List[Fact], threshold: int = AGGREGATION_THRESHOLD) 
     # The 60-char prefix is used as a "fingerprint" of the issue type
     groups: dict = defaultdict(list)
     for fact in facts:
-        key = (fact.file_path, fact.component_type, fact.issue_detected[:60])
+        key = fact.rule_id
         groups[key].append(fact)
 
     aggregated: List[Fact] = []
-    for (file_path, component_type, issue_prefix), group in groups.items():
-        if len(group) <= threshold:
+    for (rule_id), group in groups.items():
+        if len(group) < threshold:
             # Under threshold: keep all individual facts as-is
             aggregated.extend(group)
         else:
             # Over threshold: collapse into a single summary Fact
             summary = Fact(
-                file_path=file_path,
-                component_type=component_type,
+                file_path=group[0].file_path,
+                component_type=group[0].component_type,
                 issue_detected=(
                     f"[AGGREGATED — {len(group)} occurrences] {group[0].issue_detected} "
                     f"(and {len(group) - 1} more similar issues in the same file)"
                 ),
+                rule_id=rule_id,
                 raw_code_snippet=f"First occurrence:\n{group[0].raw_code_snippet}"
             )
             aggregated.append(summary)
             logger.info(
-                f"Aggregated {len(group)} facts for [{component_type}] "
-                f"in '{file_path}' → 1 summary fact."
+                f"Aggregated {len(group)} facts for [{group[0].component_type}] "
+                f"in '{group[0].file_path}' → 1 summary fact."
             )
 
     return aggregated
@@ -128,6 +129,7 @@ def check_http_listener_without_tls(root: etree._Element, file_path: Path) -> Li
     meaning the API is exposed over plain HTTP instead of HTTPS.
     """
     facts: List[Fact] = []
+    rule_id = "SEC-001"
 
     # Find all http:listener-config elements WITHOUT a child tls:context
     listeners = root.xpath(
@@ -142,6 +144,7 @@ def check_http_listener_without_tls(root: etree._Element, file_path: Path) -> Li
             component_type="http:listener-config",
             issue_detected=f"HTTP Listener '{listener_name}' has no TLS context configured. "
                            f"The API may be exposed over plain HTTP.",
+            rule_id=rule_id,
             raw_code_snippet=_get_snippet(listener)
         ))
         logger.debug(f"[SEC-001] Found HTTP listener without TLS: '{listener_name}' in {file_path}")
@@ -157,6 +160,7 @@ def check_hardcoded_credentials(root: etree._Element, file_path: Path) -> List[F
     A safe value should reference a property placeholder: ${...}
     """
     facts: List[Fact] = []
+    rule_id = "SEC-002"
 
     # Sensitive attribute names to inspect across ALL elements
     sensitive_attrs = {"password", "secret", "token", "apiKey", "api-key", "clientSecret"}
@@ -173,6 +177,7 @@ def check_hardcoded_credentials(root: etree._Element, file_path: Path) -> List[F
                         issue_detected=f"Potentially hardcoded credential found in attribute "
                                        f"'{attr_name}' with value '{attr_value}'. "
                                        f"Use a secure property placeholder instead.",
+                        rule_id=rule_id,
                         raw_code_snippet=_get_snippet(element)
                     ))
                     logger.debug(f"[SEC-002] Hardcoded credential in attribute '{attr_name}' in {file_path}")
@@ -187,6 +192,7 @@ def check_missing_error_handler(root: etree._Element, file_path: Path) -> List[F
     Every flow should have explicit error handling to avoid unhandled exceptions.
     """
     facts: List[Fact] = []
+    rule_id = "BP-001"
 
     # Find all flow elements (excluding sub-flows, which inherit error handling)
     flows = root.xpath("//mule:flow", namespaces=MULE_NAMESPACES)
@@ -201,6 +207,7 @@ def check_missing_error_handler(root: etree._Element, file_path: Path) -> List[F
                 component_type="mule:flow",
                 issue_detected=f"Flow '{flow_name}' has no error-handler defined. "
                                f"Unhandled exceptions may cause unexpected behavior.",
+                rule_id=rule_id,
                 raw_code_snippet=_get_snippet(flow)
             ))
             logger.debug(f"[BP-001] Flow without error-handler: '{flow_name}' in {file_path}")
@@ -215,6 +222,7 @@ def check_missing_doc_name(root: etree._Element, file_path: Path) -> List[Fact]:
     The doc:name is essential for readability in Anypoint Studio.
     """
     facts: List[Fact] = []
+    rule_id = "BP-002"
 
     # Target the most critical components that should always have a doc:name
     target_tags = {
@@ -242,6 +250,7 @@ def check_missing_doc_name(root: etree._Element, file_path: Path) -> List[Fact]:
                     component_type=tag_local,
                     issue_detected=f"Component '<{tag_local}>' is missing the 'doc:name' attribute, "
                                    f"reducing readability in Anypoint Studio.",
+                    rule_id=rule_id,
                     raw_code_snippet=_get_snippet(element)
                 ))
                 logger.debug(f"[BP-002] Missing doc:name on <{tag_local}> in {file_path}")
@@ -256,6 +265,7 @@ def check_logger_missing_category(root: etree._Element, file_path: Path) -> List
     Without a category, logs cannot be filtered by class/module in production.
     """
     facts: List[Fact] = []
+    rule_id = "BP-003"
 
     loggers = root.xpath("//mule:logger[not(@category)]", namespaces=MULE_NAMESPACES)
 
@@ -266,6 +276,7 @@ def check_logger_missing_category(root: etree._Element, file_path: Path) -> List
             component_type="mule:logger",
             issue_detected=f"Logger '{doc_name}' is missing the 'category' attribute. "
                            f"Add a category (e.g., the flow name) for better log filtering.",
+            rule_id=rule_id,
             raw_code_snippet=_get_snippet(logger_el)
         ))
         logger.debug(f"[BP-003] Logger missing category: '{doc_name}' in {file_path}")
@@ -280,6 +291,7 @@ def check_http_request_without_https(root: etree._Element, file_path: Path) -> L
     over plain HTTP (port 80) instead of HTTPS (port 443).
     """
     facts: List[Fact] = []
+    rule_id = "SEC-003"
 
     # Find http:request-config elements where protocol is HTTP or port is 80
     insecure_requests = root.xpath(
@@ -295,6 +307,7 @@ def check_http_request_without_https(root: etree._Element, file_path: Path) -> L
             component_type="http:request-config",
             issue_detected=f"HTTP Request config '{req_name}' targets host '{host}' "
                            f"over plain HTTP. Consider enforcing HTTPS.",
+            rule_id=rule_id,
             raw_code_snippet=_get_snippet(req)
         ))
         logger.debug(f"[SEC-003] HTTP request without HTTPS: '{req_name}' in {file_path}")
@@ -309,6 +322,7 @@ def check_flow_ref_missing_target(root: etree._Element, file_path: Path) -> List
     which would cause a runtime error.
     """
     facts: List[Fact] = []
+    rule_id = "CQ-001"
 
     # Find flow-ref elements with no 'name' attribute or an empty one
     broken_refs = root.xpath(
@@ -322,6 +336,7 @@ def check_flow_ref_missing_target(root: etree._Element, file_path: Path) -> List
             component_type="mule:flow-ref",
             issue_detected="A <flow-ref> element is missing its 'name' attribute or has an empty value. "
                            "This will cause a runtime error.",
+            rule_id=rule_id,
             raw_code_snippet=_get_snippet(ref)
         ))
         logger.debug(f"[CQ-001] flow-ref with missing/empty name in {file_path}")
